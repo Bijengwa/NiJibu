@@ -83,3 +83,10 @@ Rules: usage rows never create expenses (`source = estimated` vs `verified`); ca
 3. Approve the `packages/mobile-ui` deviation.
 4. Finance access: superadmin only, or a new `finance` role?
 5. Confirm the Spaceship record's payment method and whether to record a TZS equivalent.
+
+## 7. M0 result (2026-11-24)
+
+- Baseline commit `4305b2f` holds the previous working tree.
+- Tests now run only against a database whose name ends in `_test` (`backend/test/guard.js`, loaded by `npm test`; `test/test.env` sets `nijibu_test`). One-time setup: create the database, then `npm run test:setup` (migrates and seeds it; the service seed is required by the worker and flow tests).
+- Backend: 63 of 63 tests pass. All 26 migrations apply to an empty database. Admin: lint clean, production build succeeds.
+- Not yet verified: customer and worker app builds (needs the M2 spike), `npm audit` status after the baseline.
