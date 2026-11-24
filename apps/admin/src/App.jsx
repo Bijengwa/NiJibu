@@ -12,6 +12,7 @@ import Requests from './Requests'
 import Payments from './Payments'
 import Complaints from './Complaints'
 import Services from './Services'
+import Finance from './Finance'
 import Staff from './Staff'
 import Stub from './Stub'
 import { canOpen, setRole, STAFF } from './session'
@@ -73,6 +74,7 @@ export default function App() {
   else if (route === '/payments') page = open('payments', <Payments key={params.get('tab') || 'overview'} initialTab={params.get('tab')} />)
   else if (route === '/complaints') page = open('complaints', <Complaints />)
   else if (route === '/services') page = open('services', <Services />)
+  else if (route === '/finance') page = open('finance', <Finance />)
   else if (route === '/staff') page = open('staff', <Staff me={user} />)
   else if (route === SETTINGS.path) page = <Settings user={user} theme={theme} onTheme={setTheme} onLogout={logout} />
   else {

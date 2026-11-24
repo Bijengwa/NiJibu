@@ -150,6 +150,7 @@ router.get('/registration-fees', async (req, res, next) => {
 
 // Outside services: what we use and what it costs (adminServices.js)
 router.use('/services', require('./adminServices'));
+router.use('/finance', require('./adminFinance')); // actual spending, invoices, subscriptions, budgets (finance permission)
 
 router.use(require('./adminMoney')); // money in parts + price data
 router.use(require('./adminStaff')); // staff accounts (superadmin only through the gate above)

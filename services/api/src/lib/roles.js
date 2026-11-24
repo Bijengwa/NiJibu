@@ -5,6 +5,9 @@ const STAFF = [SUPER, SUPPORT];
 
 const isStaff = (role) => STAFF.includes(role);
 
+// Expenses, invoices, subscriptions, budgets and exchange rates. Superadmin only; one line to widen if a finance role is added.
+const canManageFinance = (role) => role === SUPER;
+
 // Customer care may call only these (method + path inside /api/admin). Everything else needs superadmin.
 const SUPPORT_ALLOWED = [
   ['GET', /^\/summary$/],
@@ -28,4 +31,4 @@ const PAGES = {
   [SUPPORT]: ['home', 'users', 'jobs', 'requests', 'complaints'],
 };
 
-module.exports = { SUPER, SUPPORT, STAFF, isStaff, supportMay, PAGES };
+module.exports = { SUPER, SUPPORT, STAFF, isStaff, canManageFinance, supportMay, PAGES };

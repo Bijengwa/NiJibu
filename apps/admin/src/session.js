@@ -6,7 +6,7 @@ export const ROLE_LABEL = { superadmin: 'Superadmin', support: 'Customer care' }
 
 // Pages each role can open
 const PAGES = {
-  [SUPER]: ['home', 'users', 'jobs', 'requests', 'payments', 'complaints', 'services', 'staff'],
+  [SUPER]: ['home', 'users', 'jobs', 'requests', 'payments', 'complaints', 'services', 'finance', 'staff'],
   [SUPPORT]: ['home', 'users', 'jobs', 'requests', 'complaints'],
 }
 

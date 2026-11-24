@@ -109,3 +109,21 @@ Done on a separate branch (worktree `../NiJibu-spike`, cut from `b93222d`); `fea
 - Verified in the workspace: admin lint and build pass; API 68 of 68 tests pass; `expo export --platform android` succeeds for customer and worker. Not verified: iOS export, running on a device/emulator, EAS cloud builds (project roots changed), `expo-doctor`.
 - Breaking for you: re-run `npm install` at the root; `.env` files stay in their folders (`services/api/.env`, etc.) but the old `backend/`, `mobile/` paths are gone on this branch; EAS/CI/deploy scripts that cite old paths need updating; delete the old per-folder `node_modules`.
 - **Not done: shared-package extraction.** The 26 byte-identical customer/worker files are not freely movable: `api/client.js`, `realtime.js`, `utils/errors.js` import app-specific `config.js`; `SettingsContext`, the password and terms screens import `AuthContext`, `i18n/translations.js` (813 differing lines), `theme/colors.js` and `api/*`. Extraction needs those injected (config/theme/translations passed in), which is a design change to review, not a mechanical move. Proposed order: (1) pure UI components with theme passed through, (2) api client with `baseUrl`/token callbacks, (3) screens last.
+
+## 10. M3 result (2026-11-24) — financial management
+
+**Preserved:** `service_usage`, `service_prices`, `service_settings`, `service_expenses` and their reports are untouched. Correction to §4: the old `service_expenses` rows (monthly plan costs) are **not** migrated into the new `expenses` table, because they carry no payment evidence; they stay the "estimated" layer. The new tables are the actual layer.
+
+**Added** (migration `20240127000000_finance.js`, `services/api/src/services/finance.js`, `routes/adminFinance.js`, admin page *Finance*): providers, expense categories, expenses, expense payments, invoices (+ private PDF/PNG/JPEG file), receipts table, subscriptions and renewals, budget periods and allocations, exchange-rate history, and an audit table written in the same transaction as every finance change.
+
+**Rules enforced**
+- Amounts are whole minor units plus a currency (USD cents, TZS); decimals such as `23.17` are rejected by the API (the admin form converts). CHECK constraints on amounts, currencies, statuses and date ranges.
+- Only a payment row is cash paid. Overpayment, duplicate payment references (also under concurrency; tested with 5 parallel calls), paying a cancelled expense and cancelling an expense that has payments are refused. Nothing is deleted; cancel/void instead.
+- Annualized cost (amount ÷ term × 12) is reported separately from cash paid. Estimated usage is shown apart and is never added to actual totals (tested).
+- A TZS value exists only when you record the exchange rate you were charged. None was invented.
+- Paying a renewal needs the real price; the renewal is booked as expense + payment and the next one is scheduled in one transaction.
+- Access: `canManageFinance` in `lib/roles.js` (superadmin only today; widening to a finance role is one line). Support, customer and anonymous callers get 403/401 on every route (tested). Invoice files live under `services/api/private/finance` (git-ignored, never served statically), type-checked by file signature, downloaded only through the authenticated route.
+
+**Spaceship record** (seeded by the migration): nijibu.app, Spaceship, USD 23.17 (2,317 cents), 2026-10-30, 24 months, renews 2028-10-30, Paid, invoice 9A-202610300658924; annualized USD 11.585/year. Payment method, payment reference and TZS equivalent are empty because they were not supplied; the renewal price is "not confirmed". Please confirm or supply them.
+
+**Tests:** API 76 of 76 (8 new finance tests). Admin lint clean, build passes. **Not verified:** the Finance page was not opened in a browser, and the migration was applied only to the empty test database, not to your dev database. `down` drops the finance tables and their data; take a backup before any rollback.

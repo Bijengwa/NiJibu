@@ -7,6 +7,7 @@ export const NAV = [
   { path: '/payments', page: 'payments', title: 'Payments', icon: 'payments' },
   { path: '/complaints', page: 'complaints', title: 'Complaints', icon: 'complaints' },
   { path: '/services', page: 'services', title: 'Services', icon: 'services' },
+  { path: '/finance', page: 'finance', title: 'Finance', icon: 'payments' },
   { path: '/staff', page: 'staff', title: 'Staff', icon: 'staff' },
 ]
 export const SETTINGS = { path: '/settings', page: 'settings', title: 'Settings', icon: 'settings' }

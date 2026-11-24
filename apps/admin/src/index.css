@@ -142,6 +142,8 @@ select#svc { width: 100%; height: 38px; }
 
 button.small { height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); font-size: .85rem; }
 button.small:hover { background: var(--hover); }
+label.file-btn { display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--card); font-size: .85rem; cursor: pointer; }
+label.file-btn:hover { background: var(--hover); }
 button.small.solid { background: var(--primary); border-color: var(--primary); color: var(--on-primary); font-weight: 600; }
 .row-actions, .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .actions { justify-content: flex-end; margin-top: 14px; }
