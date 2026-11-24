@@ -98,3 +98,14 @@ Most of M1 was already in the baseline commit and is now covered by tests: fail-
 Added: `src/config.js` as the single place that resolves payments, messaging and OTP modes (replaces three scattered `process.env` defaults); production now ignores `OTP_DELIVERY=console`. New tests: `config.test.js`, `deleteAccount.test.js`. Backend: 68 of 68 pass (4 consecutive runs). One earlier run failed at file level in `auth.test.js` and did not reproduce in 4 further full runs or 2 isolated runs; cause unknown.
 
 Still open from the audit: F-02 full fix (anonymise instead of delete, restrict FKs), F-10 (NIDA files on disk, needs your decision), F-19 beyond length (no entropy check), `server.js` still checks `JWT_SECRET` presence separately from the start-up check.
+
+## 9. M2 result (2026-11-24) — branch `chore/monorepo-workspaces`
+
+Done on a separate branch (worktree `../NiJibu-spike`, cut from `b93222d`); `feature/customer-flow` is untouched.
+
+- Commit `953bd75`: 316 pure renames (0 content changes): `mobile`→`apps/customer`, `NiJibu-Worker`→`apps/worker`, `admin`→`apps/admin`, `backend`→`services/api`. History follows with `git log --follow`.
+- Commit `57b4b84`: root `package.json` (workspaces, convenience scripts), one root `package-lock.json` replacing four, script paths fixed, admin React pinned to 19.3.0.
+- **Why the React pin:** with admin on 19.3.1, npm hoisted 19.3.1 to the root next to `react-native` and nested 19.3.0 in each app, which would load two Reacts (broken hooks). With one pinned version there is a single `node_modules/react` (19.3.0).
+- Verified in the workspace: admin lint and build pass; API 68 of 68 tests pass; `expo export --platform android` succeeds for customer and worker. Not verified: iOS export, running on a device/emulator, EAS cloud builds (project roots changed), `expo-doctor`.
+- Breaking for you: re-run `npm install` at the root; `.env` files stay in their folders (`services/api/.env`, etc.) but the old `backend/`, `mobile/` paths are gone on this branch; EAS/CI/deploy scripts that cite old paths need updating; delete the old per-folder `node_modules`.
+- **Not done: shared-package extraction.** The 26 byte-identical customer/worker files are not freely movable: `api/client.js`, `realtime.js`, `utils/errors.js` import app-specific `config.js`; `SettingsContext`, the password and terms screens import `AuthContext`, `i18n/translations.js` (813 differing lines), `theme/colors.js` and `api/*`. Extraction needs those injected (config/theme/translations passed in), which is a design change to review, not a mechanical move. Proposed order: (1) pure UI components with theme passed through, (2) api client with `baseUrl`/token callbacks, (3) screens last.
