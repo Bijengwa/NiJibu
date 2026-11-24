@@ -90,3 +90,11 @@ Rules: usage rows never create expenses (`source = estimated` vs `verified`); ca
 - Tests now run only against a database whose name ends in `_test` (`backend/test/guard.js`, loaded by `npm test`; `test/test.env` sets `nijibu_test`). One-time setup: create the database, then `npm run test:setup` (migrates and seeds it; the service seed is required by the worker and flow tests).
 - Backend: 63 of 63 tests pass. All 26 migrations apply to an empty database. Admin: lint clean, production build succeeds.
 - Not yet verified: customer and worker app builds (needs the M2 spike), `npm audit` status after the baseline.
+
+## 8. M1 result (2026-11-24)
+
+Most of M1 was already in the baseline commit and is now covered by tests: fail-closed start-up check (`lib/startupCheck.js`, F-01/F-19), seed guard (F-21), account-deletion stop-gap (F-02, 409 `DELETE_BLOCKED` when job/payment history exists).
+
+Added: `src/config.js` as the single place that resolves payments, messaging and OTP modes (replaces three scattered `process.env` defaults); production now ignores `OTP_DELIVERY=console`. New tests: `config.test.js`, `deleteAccount.test.js`. Backend: 68 of 68 pass (4 consecutive runs). One earlier run failed at file level in `auth.test.js` and did not reproduce in 4 further full runs or 2 isolated runs; cause unknown.
+
+Still open from the audit: F-02 full fix (anonymise instead of delete, restrict FKs), F-10 (NIDA files on disk, needs your decision), F-19 beyond length (no entropy check), `server.js` still checks `JWT_SECRET` presence separately from the start-up check.

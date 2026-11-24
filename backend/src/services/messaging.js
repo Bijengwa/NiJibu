@@ -15,7 +15,7 @@ const usage = require('../lib/usage');
 
 const tzs = (v) => Number(v || 0).toLocaleString('en-US');
 
-const mode = () => process.env.MESSAGING_MODE || (process.env.NODE_ENV === 'test' ? 'off' : process.env.NODE_ENV === 'production' ? 'live' : 'console');
+const { messagingMode: mode, otpDelivery } = require('../config');
 
 // Text per template. SMS texts are short on purpose (one SMS = 160 characters, no emojis).
 // `wa` = the name of the template you create and get approved in Meta WhatsApp Manager (same order of {{1}}, {{2}} as `vars`).
@@ -170,7 +170,7 @@ async function deliver({ userId = null, phone, lang = 'sw', template, params = {
 // The sign-up / login code. OTP_DELIVERY = console | sms | whatsapp (WhatsApp, then SMS if it fails).
 // Throws OTP_SEND_FAILED so the app can say "could not send, try again".
 async function sendOtp(user, code) {
-  const how = process.env.OTP_DELIVERY || (process.env.NODE_ENV === 'production' ? 'sms' : 'console');
+  const how = otpDelivery();
   if (how === 'console') {
     console.log(`\n[OTP] +${user.phone}  code: ${code}  (valid 10 min)\n`);
     return;

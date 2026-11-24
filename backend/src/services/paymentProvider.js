@@ -15,7 +15,7 @@ const { HttpError } = require('../lib/httpError');
 const selcom = require('./selcom');
 const usage = require('../lib/usage');
 
-const MODE = process.env.PAYMENTS_MODE || (process.env.NODE_ENV === 'production' ? 'selcom' : 'mock');
+const MODE = require('../config').paymentsMode();
 const ref = (p) => `${p}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
 async function collect({ amount, phone, network, orderId, buyer }) {
