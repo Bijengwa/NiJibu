@@ -5,7 +5,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "predev": "node ../scripts/free-port.js 3000",
+    "predev": "node ../../scripts/free-port.js 3000",
     "dev": "node --watch src/server.js",
     "migrate": "knex migrate:latest",
     "migrate:rollback": "knex migrate:rollback",

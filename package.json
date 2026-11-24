@@ -1,0 +1,13 @@
+{
+  "name": "nijibu",
+  "private": true,
+  "workspaces": ["apps/*", "services/*", "packages/*"],
+  "scripts": {
+    "api": "npm run dev -w nijibu-backend",
+    "admin": "npm run dev -w admin",
+    "customer": "npm start -w mobile",
+    "worker": "npm start -w nijibu-worker",
+    "test": "npm test -w nijibu-backend",
+    "build:admin": "npm run build -w admin"
+  }
+}
