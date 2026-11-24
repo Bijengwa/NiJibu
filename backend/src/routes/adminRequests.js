@@ -2,7 +2,12 @@
 // Mounted from admin.js (behind requireAuth + requireRole('admin')).
 const router = require('express').Router();
 const db = require('../db');
+const { SUPER } = require('../lib/roles');
 const { outcomeOf, OUTCOMES } = require('../lib/outcome');
+
+// Customer care (support) may read requests to help people, but the money ledger — prices, commission,
+// payout amounts, the pay phone, payout numbers and provider references — is for the superadmin only.
+const canSeeMoney = (req) => req.user.role === SUPER;
 
 const PAGE = 25;
 const pageOf = (req) => Math.max(1, Number(req.query.page) || 1);
@@ -77,9 +82,15 @@ router.get('/requests', async (req, res, next) => {
         'pay.code as payment_code', 'pay.status as payment_status', 'pay.attempts as payment_attempts', 'pay.paid_at',
         'po.status as payout_status', 'po.complaint_status'
       );
+    const money = canSeeMoney(req);
     res.json({
       page, page_size: PAGE, total: Number(total), counts,
-      items: items.map((r) => ({ ...r, ...outcomeOf(r) })),
+      items: items.map((r) => {
+        const row = { ...r, ...outcomeOf(r) };
+        // Keep the outcome/status fields (support needs them); hide the amounts.
+        if (!money) Object.assign(row, { agreed_price: null, fee_due: null, payout_due: null });
+        return row;
+      }),
     });
   } catch (err) {
     next(err);
@@ -115,13 +126,27 @@ router.get('/requests/:id', async (req, res, next) => {
       payout = await db('payouts').where({ payment_id: r.pay_id }).first('id', 'code', 'status', 'amount', 'network', 'number', 'reference', 'failure', 'sent_at', 'received_at', 'complaint', 'complaint_status', 'complaint_note', 'complaint_at', 'resolved_at');
     }
 
+    // paid vs due, so a gap is easy to see (computed before any scrubbing, since it reads the amounts)
+    const check = payment
+      ? { paid: payment.status === 'paid' ? payment.amount : 0, due: r.agreed_price, matches: payment.status !== 'paid' || (payment.amount === r.agreed_price && payment.fee === r.fee_due && payment.payout === r.payout_due) }
+      : r.status === 'completed' ? { paid: 0, due: r.agreed_price, matches: false } : null;
+
+    const money = canSeeMoney(req);
+    if (!money) {
+      // Customer care sees that a payment exists and its state, not the amounts, the pay phone, the
+      // payout number or the provider references.
+      payment = payment ? { status: payment.status } : null;
+      attempts = [];
+      payout = payout ? { status: payout.status, complaint_status: payout.complaint_status } : null;
+    }
+
     res.json({
       request: {
         id: r.id, code: r.code, status: r.status, ...outcomeOf(r),
         service: r.service, service_sw: r.service_sw, address: r.address, note: r.note, lat: r.lat, lng: r.lng,
         cancelled_by: r.cancelled_by, cancel_reason: r.cancel_reason,
-        // what should be paid for this job
-        agreed_price: r.agreed_price, fee_percent: r.fee_percent, fee_due: r.fee_due, payout_due: r.payout_due,
+        // what should be paid for this job (money: superadmin only)
+        agreed_price: money ? r.agreed_price : null, fee_percent: money ? r.fee_percent : null, fee_due: money ? r.fee_due : null, payout_due: money ? r.payout_due : null,
         customer: { id: r.customer_id, name: r.customer_name, phone: r.customer_phone },
         provider: r.provider_id ? { user_id: r.provider_user_id, name: r.provider_name, phone: r.provider_phone } : null,
         times: {
@@ -133,10 +158,7 @@ router.get('/requests/:id', async (req, res, next) => {
       payment,
       attempts,
       payout,
-      // paid vs due, so a gap is easy to see
-      check: payment
-        ? { paid: payment.status === 'paid' ? payment.amount : 0, due: r.agreed_price, matches: payment.status !== 'paid' || (payment.amount === r.agreed_price && payment.fee === r.fee_due && payment.payout === r.payout_due) }
-        : r.status === 'completed' ? { paid: 0, due: r.agreed_price, matches: false } : null,
+      check: money ? check : null,
     });
   } catch (err) {
     next(err);

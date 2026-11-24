@@ -105,7 +105,7 @@ router.get('/events', (req, res) => require('../lib/adminEvents').add(res));
 router.get('/complaints', async (req, res, next) => {
   try {
     const complaints = require('../services/complaints');
-    const [items, counts] = await Promise.all([complaints.adminList(req.query), complaints.counts()]);
+    const [items, counts] = await Promise.all([complaints.adminList(req.query, { money: req.user.role === SUPER }), complaints.counts()]);
     res.json({ items, counts });
   } catch (err) {
     next(err);
@@ -116,7 +116,9 @@ router.post('/complaints/:id', async (req, res, next) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id < 1) return res.status(400).json({ error: 'Bad request', code: 'VALIDATION' });
-    await require('../services/complaints').answer(req.user.id, id, { status: req.body?.status, reply: req.body?.reply, resend: req.body?.resend === true });
+    // Re-issuing a payout is a money action: only a superadmin may ask for it (customer care can answer, not pay).
+    const resend = req.body?.resend === true && req.user.role === SUPER;
+    await require('../services/complaints').answer(req.user.id, id, { status: req.body?.status, reply: req.body?.reply, resend });
     res.json({ ok: true });
   } catch (err) {
     next(err);

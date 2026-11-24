@@ -108,7 +108,7 @@ router.post('/:id/cancel', async (req, res, next) => {
   try {
     const id = idOf(req);
     if (!id) return bad(res);
-    await svc.cancelRequest(req.user, id, req.body?.reason);
+    await svc.cancelRequest(req.user, id, req.body || {});
     res.json({ request: await svc.loadView(req.user, id) });
   } catch (err) {
     next(err);

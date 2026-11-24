@@ -6,7 +6,7 @@ import { ago, tzs, useLoad } from './utils'
 
 const go = (hash) => { window.location.hash = hash }
 
-export const REASONS = {
+const REASONS = {
   worker_no_show: 'Worker did not come',
   bad_work: 'Bad work',
   price_changed: 'Price changed',

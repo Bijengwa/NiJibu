@@ -1,0 +1,85 @@
+# NiJibu — Pre-implementation report and plan
+
+Date: 2026-11-24 · Branch: `feature/customer-flow` · Status: **proposal, nothing implemented, nothing pushed**.
+Builds on [`architecture-audit.md`](architecture-audit.md) and [`security-checklist.md`](security-checklist.md) (finding IDs F-01…F-33 are reused here, not re-derived).
+
+## 1. Current architecture
+
+| Path | Role | Stack | Own lockfile |
+|---|---|---|---|
+| `mobile/` | Customer app | Expo 58, RN 0.88, React 19.3.0 | yes |
+| `NiJibu-Worker/` | Worker app | same + `expo-local-authentication` (unused) | yes |
+| `admin/` | Admin dashboard | React 19.3.1, Vite 8, ESM | yes |
+| `backend/` | API | Express 5, Knex/pg, Socket.IO, CommonJS, Node ≥ 20.6 | yes |
+| `scripts/free-port.js` | dev helper, referenced as `../scripts/...` by admin and backend | | |
+
+No root `package.json`, no CI (`.github` absent), no deployment files. Remote: `Bijengwa/NiJibu`; `main` does not contain the hex-grid work.
+
+**Duplication (customer vs worker `src/`):** 26 files byte-identical (api client, storage, realtime, SettingsContext, Terms screens, Password screens, map/Leaflet assets, 14 UI components, `utils/errors`), 14 present in both but different, 30 worker-only (earnings, registration, payout screens). The identical set is the only safe extraction candidate; the 14 divergent files need a per-file read before anything is merged.
+
+**Env vars:** backend reads 42 (`DB_*`, `JWT_*`, `OTP_DELIVERY`, `PAYMENTS_MODE`, `MESSAGING_MODE`, `SELCOM_*`, `AT_*`, `WA_*`, `OSRM_URL`, `PLACES_*`, …) directly from `process.env` across modules — no config module (F-01, F-19). Apps use `EXPO_PUBLIC_API_URL`, `EXPO_PUBLIC_TEST_MODE`; admin uses `VITE_API_URL`.
+
+**Database:** 26 Knex migrations, 2 seeds. Existing finance tables: `service_usage`, `service_prices`, `service_settings` (migration 22) **and `service_expenses`** (migration 24, monthly plan costs, used by `profitReport.js`). The brief's "Expenses" model must evolve `service_expenses`, not sit beside it.
+
+**Tests:** 12 backend files (54+ cases) using `node:test`; run against the DB in `backend/.env` (`DB_NAME=nijibu`, a superuser, with `OTP_DELIVERY=console`). **Not run in this session** for that reason (see risk R1). Admin has lint + build; apps have no scripts for lint/build/test.
+
+## 2. Key risks found during this inspection
+
+| # | Risk | Consequence |
+|---|---|---|
+| R1 | `npm test` inserts/deletes rows in the configured DB, which is the developer DB. | Running "all existing tests" is unsafe until a dedicated test database and a boot assertion exist. |
+| R2 | Working tree has 15 modified + 6 untracked paths of the user's uncommitted hex-grid work. | A mass file move on top of it makes the diff unreviewable and risks losing it. Needs a baseline commit first. |
+| R3 | `react` 19.3.0 (RN renderer needs the exact version) vs 19.3.1 (admin). | Plain npm-workspace hoisting would put one React at the root and break either Expo or Vite. |
+| R4 | Three module systems: CommonJS (API), ESM (admin), Metro/Babel (apps). | A shared package must be plain JS with no build step, or ship dual output. |
+| R5 | `service_expenses` already exists. | Duplicate expense tables, split reporting. |
+| R6 | Prior audit F-01/F-02/F-03/F-04 (mock payments by omission, cascading deletes, double payout, double fee) are still open. | Financial work built on top of an unsafe money path is not "financially accountable". |
+| R7 | Selcom payouts are `NOT_BUILT`; Selcom sandbox never exercised. | Idempotency design for payouts cannot be finalised or certified from code alone. |
+
+## 3. Proposed structure and compatibility notes
+
+```
+apps/customer   apps/worker   apps/admin   services/api
+packages/shared  packages/api-client  packages/validation  packages/config
+infrastructure   docs   scripts
+```
+
+- Expo SDK 58 configures Metro for npm workspaces automatically, but this must be **proven by a spike** (`expo export` / `expo-doctor` for both apps) before any move on the real branch.
+- R3 handling: keep each app's React pinned in its own `package.json`, align admin to 19.3.0 *or* install the apps' tree nested; decide from the spike result. Fallback: only `services/api`, `apps/admin` and the pure-JS packages join the workspace; apps stay installable standalone and consume packages via Metro `watchFolders`.
+- `packages/shared` = platform-neutral code only (money split, status enums, constants). RN-specific shared UI (the 26 identical files) needs its own home; **proposed deviation from your list: `packages/mobile-ui`** so Vite and Node never import React Native.
+- `packages/api-client`: one fetch/auth core used by the three clients; each keeps its own endpoint modules (customer and worker APIs differ).
+- `packages/validation`: request validators used by the API now, apps later.
+- `packages/config`: validated env loader (the fail-closed production config of F-01/F-19), plus shared ESLint/Prettier presets.
+- Use `git mv` in moves-only commits so history follows; no content edits in the same commit.
+
+**Potential breaking changes:** `../scripts/free-port.js` paths; `knexfile.js` and `.env` locations (deployment unit changes to `services/api`); four lockfiles → one; EAS/Expo project roots and `app.json` paths; Metro config; any IDE/CI/deploy scripts outside the repo that cite old paths. Migration files are moved verbatim (names unchanged → Knex history intact). API routes and payloads are not touched.
+
+## 4. Financial model (design only)
+
+Reuse: `service_usage`, `service_prices`, `service_settings` and their reports stay as the *estimated, client/usage-derived* layer. New *actual* layer, all amounts as integer minor units + ISO currency:
+
+`providers`, `expense_categories`, `expenses` (absorbs `service_expenses` rows via a data-preserving migration; old table kept until reports are switched), `expense_payments` (cash actually paid, payment reference), `subscriptions`, `subscription_renewals`, `invoices` + `invoice_files` (private storage, not public static), `receipts`, `budget_periods`, `budget_allocations`, `exchange_rates` (dated history; each payment stores the rate used).
+
+Rules: usage rows never create expenses (`source = estimated` vs `verified`); cash paid (payment date) and annualized cost (amount ÷ term) are separate columns/report views; outstanding invoices = invoiced − paid; append-only audit entries for every finance write; new `finance` permission (superadmin plus an explicit grant) — `support` and any worker/customer token get 403, enforced server-side and tested with a role matrix.
+
+**Spaceship record (as supplied):** nijibu.app · Spaceship · USD 23.17 (2,317 cents) · paid 2026-10-30 · 2 years · renews 2028-10-30 · Paid · invoice 9A-202610300658924 → annualized USD 11.585/year. Not inventing: payment method/reference (invoice number is stored as the invoice reference; payment reference left empty) and TZS equivalent (needs the actual rate you were charged, or leave unset).
+
+## 5. Milestones (each: tests → diff review → unintended-change check → docs → report; nothing pushed)
+
+| M | Scope | Gate |
+|---|---|---|
+| M0 | Baseline commit of current WIP; dedicated test DB + refuse-to-run guard; run all backend tests, admin lint/build | your approval to commit; a throwaway Postgres DB |
+| M1 | Config module + fail-closed production guard (F-01/F-19), seed guard (F-21), deletion stop-gap (F-02) | tests for boot matrix |
+| M2 | Workspace spike, then moves-only restructure; shared packages extracted from the 26 identical files + api client | spike passes both app builds |
+| M3 | Financial schema, permissions, Spaceship record, admin pages | role-matrix tests |
+| M4 | Payout/webhook integrity: claim-then-call, idempotency, replay protection, audit log, socket limits (F-03…F-08, F-13) | Selcom sandbox for anything provider-facing |
+| M5 | Infrastructure: Nginx/HTTPS, systemd, Postgres roles, encrypted daily backups to R2 (separate account/credentials), restore + verification scripts, monitoring, dependency scanning CI | I will not purchase or configure the IONOS backup add-on |
+| M6 | Maps (OSM kept; native Google Maps SDK assessment; own OSRM) and Africa's Talking SMS parts/charges, consent separation | — |
+| M7 | Legal-readiness documents with an explicit "requires legal confirmation" list (PDPA 2022, ETA 2015, breach response, refunds) | no compliance claims |
+
+## 6. Decisions needed
+
+1. Approve committing the current working tree as a baseline before any restructure.
+2. Provide or approve creating a separate local Postgres database for tests.
+3. Approve the `packages/mobile-ui` deviation.
+4. Finance access: superadmin only, or a new `finance` role?
+5. Confirm the Spaceship record's payment method and whether to record a TZS equivalent.

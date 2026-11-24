@@ -73,7 +73,7 @@ async function holdsPayout(requestId) {
 }
 
 // Admin: list with filters
-async function adminList({ status, from_role, search } = {}) {
+async function adminList({ status, from_role, search } = {}, { money = true } = {}) {
   const q = db('complaints as c')
     .join('requests as r', 'r.id', 'c.request_id')
     .join('users as fu', 'fu.id', 'c.from_user_id')
@@ -94,7 +94,9 @@ async function adminList({ status, from_role, search } = {}) {
   if (['customer', 'worker'].includes(from_role)) q.where('c.from_role', from_role);
   const s = clean(search, 60);
   if (s) q.where((b) => b.whereILike('c.code', `%${s}%`).orWhereILike('r.code', `%${s}%`).orWhereILike('fu.name', `%${s}%`).orWhereILike('fu.phone', `%${s}%`));
-  return q;
+  const rows = await q;
+  // The job price is money: customer care sees the complaint, not the amounts.
+  return money ? rows : rows.map((r) => ({ ...r, price: null }));
 }
 
 // Admin: counts for the page header
@@ -131,10 +133,10 @@ async function answer(adminId, id, { status, reply, resend }) {
     if (c.payout_id) {
       if (resend && status === 'resolved') {
         const po = await db('payouts').where({ id: c.payout_id }).first();
-        if (po) {
-          await db('payouts').where({ id: po.id }).update({ status: 'failed' });
-          await payments.sendPayout(po.payment_id);
-        }
+        // Re-attempt only a payout that has NOT already gone out. Flipping a 'sent' row back to 'failed'
+        // (what this did before) defeats sendPayout's idempotency guard and pays the fundi a second time.
+        // A payout genuinely sent but not received is an investigation, not an automatic re-pay.
+        if (po && po.status !== 'sent') await payments.sendPayout(po.payment_id);
       }
       await db('payouts').where({ id: c.payout_id }).update({ complaint_status: 'resolved', complaint_note: text, resolved_at: db.fn.now(), received_at: null });
     }

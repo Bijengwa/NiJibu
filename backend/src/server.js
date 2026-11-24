@@ -5,6 +5,8 @@ if (!process.env.JWT_SECRET) {
   process.exit(1);
 }
 
+require('./lib/startupCheck').assertSafe(); // refuse unsafe configuration before anything else is loaded
+
 const http = require('http');
 const app = require('./app');
 const realtime = require('./lib/realtime');
@@ -29,7 +31,11 @@ server.on('error', (err) => {
   }
   throw err;
 });
-server.listen(port, '0.0.0.0', () => console.log(`API listening on port ${port} (all network addresses), e.g. http://192.168.111.163:${port}`));
+server.listen(port, '0.0.0.0', () => {
+  const ips = Object.values(require('os').networkInterfaces()).flat()
+    .filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => `http://${i.address}:${port}`);
+  console.log(`API listening on port ${port}: http://localhost:${port} ${ips.join(' ')}`);
+});
 
 // Close the port cleanly when stopped (Ctrl+C, --watch restart), so the next start finds it free
 function shutdown() {

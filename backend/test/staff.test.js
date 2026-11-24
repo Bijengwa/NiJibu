@@ -25,7 +25,9 @@ async function api(user, method, path, body) {
 }
 const cleanup = async () => {
   const ids = db('users').where('phone', 'like', `${PREFIX}%`).select('id');
-  await db('payments').whereIn('customer_id', ids).del();
+  const reqIds = db('requests').whereIn('customer_id', ids).select('id');
+  await db('complaints').whereIn('request_id', reqIds).del();
+  await db('payments').whereIn('customer_id', ids).del(); // payouts cascade from payments
   await db('requests').whereIn('customer_id', ids).del();
   await db('provider_profiles').whereIn('user_id', ids).del();
   await db('users').where('phone', 'like', `${PREFIX}%`).del();
@@ -110,6 +112,57 @@ test('superadmin creates customer care; care sees people, requests and complaint
   assert.equal((await api(boss, 'PATCH', `/api/admin/staff/${boss.id}`, { role: 'support' })).status, 400);
   assert.equal((await api(boss, 'PATCH', `/api/admin/staff/${boss.id}`, { disabled: true })).status, 400);
   assert.equal((await api(boss, 'PATCH', '/api/admin/staff/999999', { name: 'Zed Zed' })).status, 404);
+});
+
+test('customer care cannot read the money ledger on any route, nor re-issue a payout', async () => {
+  const boss = await makeUser(`${PREFIX}00501`, 'superadmin');
+  const cust = await makeUser(`${PREFIX}00502`, 'customer');
+  const worker = await makeUser(`${PREFIX}00503`, 'fundi');
+  const care = await makeUser(`${PREFIX}00504`, 'support');
+  const svc = await db('services').first('id');
+  const [pp] = await db('provider_profiles').insert({ user_id: worker.id, verification_status: 'verified', payout_network: 'mpesa', payout_number: '712345678' }).returning('*');
+  const [r] = await db('requests').insert({ customer_id: cust.id, service_id: svc.id, provider_id: pp.id, lat: -6.7, lng: 39.2, status: 'completed', agreed_price: 20000, fee_percent: 13, fee_due: 2600, payout_due: 17400, completed_at: db.fn.now() }).returning('*');
+  const [pay] = await db('payments').insert({ request_id: r.id, customer_id: cust.id, provider_id: pp.id, service_id: svc.id, amount: 20000, fee_percent: 13, fee: 2600, payout: 17400, status: 'paid', paid_at: db.fn.now() }).returning('*');
+  const [po] = await db('payouts').insert({ payment_id: pay.id, provider_id: pp.id, amount: 17400, network: 'mpesa', number: '712345678', status: 'sent', sent_at: db.fn.now() }).returning('*');
+  const [cm] = await db('complaints').insert({ request_id: r.id, from_user_id: worker.id, from_role: 'worker', against_user_id: cust.id, reason: 'payment_not_received', message: 'did not get it', payout_id: po.id, status: 'open' }).returning('*');
+
+  // requests list: amounts hidden for care, present for boss; the status/outcome stays visible
+  const cl = (await api(care, 'GET', `/api/admin/requests?q=${r.code}`)).body.items.find((i) => i.id === r.id);
+  assert.deepEqual([cl.agreed_price, cl.fee_due, cl.payout_due], [null, null, null], 'care sees no amounts in the request list');
+  assert.equal(cl.payment_status, 'paid', 'care still sees the outcome');
+  const bl = (await api(boss, 'GET', `/api/admin/requests?q=${r.code}`)).body.items.find((i) => i.id === r.id);
+  assert.deepEqual([bl.agreed_price, bl.fee_due, bl.payout_due], [20000, 2600, 17400]);
+
+  // request detail: the whole ledger hidden for care
+  const cd = (await api(care, 'GET', `/api/admin/requests/${r.id}`)).body;
+  assert.deepEqual([cd.request.agreed_price, cd.request.fee_percent, cd.request.fee_due, cd.request.payout_due], [null, null, null, null]);
+  assert.equal(cd.check, null);
+  assert.equal(cd.attempts.length, 0);
+  assert.ok(cd.payment == null || cd.payment.amount === undefined, 'no payment amounts for care');
+  assert.ok(cd.payout == null || (cd.payout.amount === undefined && cd.payout.number === undefined), 'no payout amount/number for care');
+  const bd = (await api(boss, 'GET', `/api/admin/requests/${r.id}`)).body;
+  assert.deepEqual([bd.request.agreed_price, bd.payment.amount, bd.payout.number], [20000, 20000, '712345678']);
+
+  // jobs/registered: avg price and commission hidden for care
+  const cj = (await api(care, 'GET', '/api/admin/jobs/registered')).body.items;
+  assert.ok(cj.length && cj.every((j) => j.avg_price === null && j.earned === null), 'care sees no money per job');
+
+  // complaints list: the job price hidden for care
+  const cc = (await api(care, 'GET', '/api/admin/complaints')).body.items.find((i) => i.request_id === r.id);
+  assert.equal(cc.price, null, 'care sees no job price in complaints');
+
+  // people detail: the worker's payout number hidden for care, shown to boss
+  const cpp = (await api(care, 'GET', `/api/admin/people/${worker.id}`)).body;
+  assert.equal(cpp.money, false);
+  assert.equal(cpp.as_provider.profile.payout_number, null, 'care sees no payout number');
+  assert.equal((await api(boss, 'GET', `/api/admin/people/${worker.id}`)).body.as_provider.profile.payout_number, '712345678');
+
+  // care cannot re-issue a payout via the complaint reply, and a sent payout is never auto-re-sent
+  assert.equal((await api(care, 'POST', `/api/admin/complaints/${cm.id}`, { status: 'resolved', reply: 'sorted out', resend: true })).status, 200);
+  assert.equal((await db('payouts').where({ id: po.id }).first('status')).status, 'sent', 'care could not flip the payout to re-pay it');
+  const [cm2] = await db('complaints').insert({ request_id: r.id, from_user_id: worker.id, from_role: 'worker', against_user_id: cust.id, reason: 'payment_not_received', message: 'still nothing', payout_id: po.id, status: 'open' }).returning('*');
+  assert.equal((await api(boss, 'POST', `/api/admin/complaints/${cm2.id}`, { status: 'resolved', reply: 'checked, already paid', resend: true })).status, 200);
+  assert.equal((await db('payouts').where({ id: po.id }).first('status')).status, 'sent', 'even a superadmin resend never double-sends an already-sent payout');
 });
 
 test('series: the admin chooses range and step; real rows land in the right bucket', async () => {

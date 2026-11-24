@@ -246,7 +246,7 @@ test('full job: offers go to the nearest 3, one wins, live tracking, all stages'
   assert.equal(paid.body.request.payment.status, 'paid');
   assert.equal((await api(customer, 'POST', `/api/requests/${rid}/pay`, { network: 'mpesa', phone: '0712345678' })).body.code, 'ALREADY_PAID');
   const money = (await api(winner, 'GET', `/api/requests/${rid}`)).body.request.payment;
-  assert.deepEqual([money.amount, money.fee, money.payout, money.payout_status], [20000, 2000, 18000, 'sent']);
+  assert.deepEqual([money.amount, money.fee, money.payout, money.payout_status], [20000, 2600, 17400, 'sent']);
   assert.equal(money.fee + money.payout, money.amount);
 
   // the fundi confirms he received it, or complains to the admin
@@ -256,18 +256,19 @@ test('full job: offers go to the nearest 3, one wins, live tracking, all stages'
   assert.equal((await api(winner, 'POST', `/api/provider/payments/${rid}/complaint`, { note: 'Money did not reach my phone' })).body.code, 'COMPLAINT_OPEN');
   const admin2 = await makeUser('boss2', '255799900061');
   await db('users').where({ id: admin2.id }).update({ role: 'superadmin' });
-  const open = (await api(admin2, 'GET', '/api/admin/complaints?status=active')).body.items;
+  // the dev database may hold other complaints, so look only at this job's
+  const open = (await api(admin2, 'GET', '/api/admin/complaints?status=active')).body.items.filter((c) => c.request_id === rid);
   assert.equal(open.length, 1);
   assert.equal(open[0].message, 'Money did not reach my phone');
   assert.equal(open[0].reason, 'payment_not_received');
   assert.equal((await api(winner, 'GET', '/api/admin/complaints')).status, 403);
   assert.equal((await api(admin2, 'POST', `/api/admin/complaints/${open[0].id}`, { status: 'resolved', reply: 'Sent again' })).status, 200);
-  assert.equal((await api(admin2, 'GET', '/api/admin/complaints?status=active')).body.items.length, 0);
+  assert.equal((await api(admin2, 'GET', '/api/admin/complaints?status=active')).body.items.filter((x) => x.request_id === rid).length, 0);
   assert.equal((await api(winner, 'GET', `/api/requests/${rid}`)).body.request.payment.complaint_status, 'resolved');
   assert.equal((await api(winner, 'POST', `/api/provider/payments/${rid}/received`)).status, 200);
   assert.ok((await api(winner, 'GET', `/api/requests/${rid}`)).body.request.payment.received_at);
   const jobs = (await api(winner, 'GET', '/api/provider/jobs')).body;
-  assert.equal(jobs.totals.received, 18000);
+  assert.equal(jobs.totals.received, 17400);
   assert.equal(jobs.totals.waiting_customer, 0);
   assert.equal(jobs.items[0].price, 20000);
 
@@ -360,23 +361,34 @@ test('cancel by customer closes offers; provider cancel; busy provider rules', a
   await waitFor(sp, 'offer:closed', (x) => x.reason === 'cancelled');
   assert.equal((await api(p, 'POST', `/api/offers/${o1.offer_id}/accept`)).body.code, 'OFFER_EXPIRED');
 
-  // provider accepts one job, then is not offered / cannot take a second
+  // provider accepts one job and can still be offered another (side jobs are allowed, up to 3 at once)
   const r2 = (await api(customer, 'POST', '/api/requests', { service_id: dobi, ...CUSTOMER })).body.request.id;
   const o2 = await waitFor(sp, 'offer:new', (x) => x.request_id === r2);
   assert.equal((await api(p, 'POST', `/api/offers/${o2.offer_id}/accept`)).status, 200);
   const r3 = (await api(customer2, 'POST', '/api/requests', { service_id: dobi, ...CUSTOMER })).body.request.id;
-  await sleep(150);
-  assert.equal(got(sp, 'offer:new').filter((e) => e.payload.request_id === r3).length, 0, 'busy provider gets no offers');
+  await waitFor(sp, 'offer:new', (x) => x.request_id === r3);
+  await api(customer2, 'POST', `/api/requests/${r3}/cancel`);
 
-  // provider cancels: customer is told, provider is free
-  assert.equal((await api(p, 'POST', `/api/requests/${r2}/cancel`)).status, 200);
+  // with 3 jobs in hand the provider is full and gets no more offers
+  const others = [await makeUser('customer3', '255799900003'), await makeUser('customer4', '255799900004')];
+  const extra = await db('requests')
+    .insert(others.map((c) => ({ customer_id: c.id, service_id: dobi, provider_id: p.provider_id, status: 'accepted', ...CUSTOMER })))
+    .returning('id');
+  const r4 = (await api(customer2, 'POST', '/api/requests', { service_id: dobi, ...CUSTOMER })).body.request.id;
+  await sleep(150);
+  assert.equal(got(sp, 'offer:new').filter((e) => e.payload.request_id === r4).length, 0, 'full provider gets no offers');
+  await api(customer2, 'POST', `/api/requests/${r4}/cancel`);
+  await db('requests').whereIn('id', extra.map((e) => e.id)).del();
+
+  // provider cancels: a reason is required; then the customer is told and the provider is free
+  assert.equal((await api(p, 'POST', `/api/requests/${r2}/cancel`)).body.code, 'REASON_REQUIRED');
+  assert.equal((await api(p, 'POST', `/api/requests/${r2}/cancel`, { code: 'emergency' })).status, 200);
   const v = (await api(customer, 'GET', `/api/requests/${r2}`)).body.request;
   assert.equal(v.status, 'cancelled');
   assert.equal(v.cancelled_by, 'provider');
   assert.equal(v.provider, null);
   const notes = await db('notifications').where({ user_id: customer.id, type: 'request_cancelled' });
   assert.equal(notes.length, 1);
-  await api(customer2, 'POST', `/api/requests/${r3}/cancel`);
 });
 
 test('provider onboarding, admin approval, security', async () => {

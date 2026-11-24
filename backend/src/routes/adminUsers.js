@@ -180,6 +180,7 @@ router.get('/people/:id', async (req, res, next) => {
     if (!money) {
       stats.spent = null;
       if (as_provider) {
+        if (as_provider.profile) Object.assign(as_provider.profile, { payout_number: null, payout_network: null });
         Object.assign(as_provider.stats, { earned: null, gross: null, commission: null, avg_per_job: null, waiting_payout: null });
         as_provider.by_job = as_provider.by_job.map((j) => ({ ...j, gross: null, commission: null, earned: null }));
         as_provider.recent_jobs = as_provider.recent_jobs.map((j) => ({ ...j, payout_due: null }));

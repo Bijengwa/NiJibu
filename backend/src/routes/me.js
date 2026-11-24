@@ -218,7 +218,24 @@ router.delete('/', sensitiveLimiter, async (req, res, next) => {
       return fail(res, 400, 'WRONG_PASSWORD', 'Wrong password');
     }
 
-    await db('users').where({ id: user.id }).del(); // notifications + codes are removed by cascade
+    // Stop-gap (audit F-02): deleting a user cascades through requests, payments, payouts and complaints, which are
+    // financial and dispute records. Until deletion is replaced by anonymising, only an account with no such history is deleted.
+    const blocked = await db.transaction(async (trx) => {
+      await trx('users').where({ id: user.id }).forUpdate().first('id'); // a request created meanwhile waits for us
+      const profile = await trx('provider_profiles').where({ user_id: user.id }).first('id');
+      const history = await Promise.all([
+        trx('requests').where({ customer_id: user.id }).first('id'),
+        trx('complaints').where({ from_user_id: user.id }).first('id'),
+        trx('payments').where({ customer_id: user.id }).first('id'),
+        profile && trx('requests').where({ provider_id: profile.id }).first('id'),
+        profile && trx('payments').where({ provider_id: profile.id }).first('id'),
+        profile && trx('payouts').where({ provider_id: profile.id }).first('id'),
+      ]);
+      if (history.some(Boolean)) return true;
+      await trx('users').where({ id: user.id }).del(); // notifications + codes are removed by cascade
+      return false;
+    });
+    if (blocked) return fail(res, 409, 'DELETE_BLOCKED', 'This account has job or payment records that must be kept. Contact support to close it.');
     await removeAvatar(user.avatar_path);
     res.json({ ok: true });
   } catch (err) {

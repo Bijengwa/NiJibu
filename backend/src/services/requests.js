@@ -215,6 +215,8 @@ async function cancelRequest(user, requestId, reasonBody) {
   if (!asCustomer && !asProvider) throw new HttpError(404, 'NOT_FOUND', 'Request not found');
 
   const allowed = asCustomer ? ['searching', 'accepted', 'on_the_way', 'arrived'] : ['accepted', 'on_the_way', 'arrived'];
+  // Too late (work started, finished or already cancelled): say so first, do not ask for a reason that cannot help.
+  if (!allowed.includes(r.status)) throw new HttpError(409, 'BAD_STATE', 'This request can no longer be cancelled');
 
   // When a worker is already involved the reason is required (the admin reads it). Cancelling while we are
   // still searching needs no reason: nobody else is affected.

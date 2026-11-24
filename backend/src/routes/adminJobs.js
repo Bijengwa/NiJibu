@@ -51,6 +51,7 @@ router.get('/jobs/registered', async (req, res, next) => {
       db('provider_services').groupBy('service_id').select('service_id', db.raw('count(*)::int as linked')),
     ]);
     const S = byService(searches), P = byService(prev), R = byService(reqs), V = byService(provs), M = byService(money), L = byService(linkedRows);
+    const showMoney = req.user.role === SUPER; // avg price and commission are for the superadmin, not customer care
     const items = services.map((s) => {
       const se = S.get(s.id)?.searches ?? 0;
       return {
@@ -64,8 +65,8 @@ router.get('/jobs/registered', async (req, res, next) => {
         providers: V.get(s.id)?.providers ?? 0,
         providers_online: V.get(s.id)?.online ?? 0,
         workers_linked: L.get(s.id)?.linked ?? 0, // every worker who chose this job (they are told when it is renamed)
-        avg_price: M.get(s.id)?.avg_price ?? 0,
-        earned: M.get(s.id)?.earned ?? 0,
+        avg_price: showMoney ? (M.get(s.id)?.avg_price ?? 0) : null,
+        earned: showMoney ? (M.get(s.id)?.earned ?? 0) : null,
       };
     });
     items.sort((a, b) => b.searches - a.searches || a.name_en.localeCompare(b.name_en));

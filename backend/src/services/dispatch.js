@@ -1,7 +1,8 @@
 // Matching: finds nearby providers and offers them the job, a few at a time.
 // It is driven by the database (offers have an expiry time), so a server restart loses nothing.
 const db = require('../db');
-const { distanceKm, boundingBox } = require('../lib/geo');
+const { distanceKm } = require('../lib/geo');
+const { hexesNear } = require('../lib/hex');
 const realtime = require('../lib/realtime');
 const { notify } = require('./notify');
 const { sendPush } = require('../lib/push');
@@ -21,15 +22,16 @@ const MAX_ACTIVE_JOBS = Number(process.env.MAX_ACTIVE_JOBS ?? 3);
 
 // Verified providers who are online, offer the service, are free, and are inside the radius.
 // Nearest first. `q` can be db or a transaction.
+// First step: only workers in the hexagons around the customer (cheap, uses the hex_id index).
+// Second step: the real distance, so nobody outside radiusKm is offered the job.
 async function findCandidates(q, { serviceId, lat, lng, radiusKm, customerId, excludeIds = [] }) {
-  const box = boundingBox(lat, lng, radiusKm);
+  const cells = hexesNear(lat, lng, radiusKm);
   const rows = await q('provider_profiles as p')
     .join('provider_services as ps', 'ps.provider_id', 'p.id')
     .where('ps.service_id', serviceId)
     .where({ 'p.is_online': true, 'p.verification_status': 'verified' })
     .where('p.last_seen', '>', new Date(Date.now() - FRESH_MS))
-    .whereBetween('p.lat', [box.minLat, box.maxLat])
-    .whereBetween('p.lng', [box.minLng, box.maxLng])
+    .whereIn('p.hex_id', cells)
     .whereNot('p.user_id', customerId ?? 0) // you cannot be your own provider
     .whereNotIn('p.id', excludeIds)
     .whereRaw(`(select count(*) from requests r where r.provider_id = p.id and r.status in (${ACTIVE_JOB.map(() => '?').join(',')})) < ?`, [...ACTIVE_JOB, MAX_ACTIVE_JOBS])
@@ -44,13 +46,13 @@ async function findCandidates(q, { serviceId, lat, lng, radiusKm, customerId, ex
 // Count the providers that pass each filter, one more filter at a time, so the log says exactly
 // why nobody was found (wrong job, not verified, offline, too far, same account...).
 async function explainNoCandidates(q, { serviceId, lat, lng, radiusKm, customerId }) {
-  const box = boundingBox(lat, lng, radiusKm);
+  const cells = hexesNear(lat, lng, radiusKm);
   const count = async (fn) => Number((await fn(q('provider_profiles as p').join('provider_services as ps', 'ps.provider_id', 'p.id').count({ n: 'p.id' }).first())).n);
   const withService = await count((b) => b.where('ps.service_id', serviceId));
   const verified = await count((b) => b.where('ps.service_id', serviceId).where('p.verification_status', 'verified'));
   const online = await count((b) => b.where('ps.service_id', serviceId).where('p.verification_status', 'verified').where('p.is_online', true));
   const fresh = await count((b) => b.where('ps.service_id', serviceId).where('p.verification_status', 'verified').where('p.is_online', true).where('p.last_seen', '>', new Date(Date.now() - FRESH_MS)));
-  const near = await count((b) => b.where('ps.service_id', serviceId).where('p.verification_status', 'verified').where('p.is_online', true).where('p.last_seen', '>', new Date(Date.now() - FRESH_MS)).whereBetween('p.lat', [box.minLat, box.maxLat]).whereBetween('p.lng', [box.minLng, box.maxLng]));
+  const near = await count((b) => b.where('ps.service_id', serviceId).where('p.verification_status', 'verified').where('p.is_online', true).where('p.last_seen', '>', new Date(Date.now() - FRESH_MS)).whereIn('p.hex_id', cells));
   const own = await count((b) => b.where('ps.service_id', serviceId).where('p.user_id', customerId ?? 0));
   return { withService, verified, online, fresh, inRadius: near, ownAccount: own };
 }
