@@ -5,6 +5,7 @@ const { HttpError } = require('../lib/httpError');
 const { notify } = require('./notify');
 const dispatch = require('./dispatch');
 const provider = require('./paymentProvider');
+const alerts = require('./paymentAlerts');
 
 const COMMISSION_PERCENT = Number(process.env.COMMISSION_PERCENT ?? 13);
 const NETWORKS = ['mpesa', 'mixx', 'airtel', 'halopesa'];
@@ -20,23 +21,29 @@ function split(amount, percent = COMMISSION_PERCENT) {
 
 const validPrice = (v) => Number.isInteger(v) && v >= MIN_PRICE && v <= MAX_PRICE;
 
+const STUCK_MS = 15 * 60 * 1000; // a payout "processing" this long was interrupted: a person must check it
+
+const payoutEvent = (payoutId, actor, action, detail = null) =>
+  db('payout_events').insert({ payout_id: payoutId, actor_id: actor || null, action, detail: detail ? JSON.stringify(detail) : null });
+
 // Pay the fundi his share (called after the customer paid, and by the admin to retry). Never throws.
-async function sendPayout(paymentId) {
+// Claim first, call second: only the caller that moves the payout pending/failed -> processing may call the provider,
+// so two webhooks, a retry and a saved payout number arriving together can never pay twice (audit F-03).
+// A payout left in "processing" (a crash between the claim and the answer) is never retried automatically.
+async function sendPayout(paymentId, actor = null) {
   const payment = await db('payments').where({ id: paymentId }).first();
   if (!payment || payment.status !== 'paid') return null;
   const p = await db('provider_profiles').where({ id: payment.provider_id }).first('user_id', 'payout_network', 'payout_number');
 
-  let row = await db('payouts').where({ payment_id: payment.id }).first();
-  if (!row) {
-    [row] = await db('payouts')
-      .insert({ payment_id: payment.id, provider_id: payment.provider_id, amount: payment.payout, network: p?.payout_network || null, number: p?.payout_number || null })
-      .returning('*');
-  }
-  if (row.status === 'sent') return row;
+  await db('payouts')
+    .insert({ payment_id: payment.id, provider_id: payment.provider_id, amount: payment.payout, network: p?.payout_network || null, number: p?.payout_number || null, idempotency_key: `NJO${payment.id}` })
+    .onConflict('payment_id').ignore();
+  const row = await db('payouts').where({ payment_id: payment.id }).first();
+  if (row.status === 'sent' || row.status === 'processing') return row;
 
   // The customer has a complaint in progress for this job: the money waits until the admin answers
   if (await require('./complaints').holdsPayout(payment.request_id)) {
-    await db('payouts').where({ id: row.id }).update({ status: 'pending', failure: 'ON_HOLD' });
+    await db('payouts').where({ id: row.id }).whereIn('status', ['pending', 'failed']).update({ status: 'pending', failure: 'ON_HOLD' });
     return { ...row, status: 'pending', failure: 'ON_HOLD' };
   }
 
@@ -44,22 +51,30 @@ async function sendPayout(paymentId) {
   const number = p?.payout_number;
   const network = p?.payout_network;
   if (!number || !network) {
-    await db('payouts').where({ id: row.id }).update({ status: 'pending', failure: 'NO_PAYOUT_DETAILS' });
+    await db('payouts').where({ id: row.id }).whereIn('status', ['pending', 'failed']).update({ status: 'pending', failure: 'NO_PAYOUT_DETAILS' });
     return { ...row, status: 'pending', failure: 'NO_PAYOUT_DETAILS' };
   }
 
+  const claimed = await db('payouts').where({ id: row.id }).whereIn('status', ['pending', 'failed'])
+    .update({ status: 'processing', claimed_at: db.fn.now(), failure: null, network, number, amount: payment.payout });
+  if (!claimed) return db('payouts').where({ id: row.id }).first(); // someone else has it
+  await payoutEvent(row.id, actor, 'claim', { amount: payment.payout });
+
   let result;
   try {
-    result = await provider.payout({ amount: row.amount, number, network });
+    result = await provider.payout({ amount: payment.payout, number, network, idempotencyKey: row.idempotency_key });
   } catch (e) {
     result = { ok: false, failure: e.code || 'ERROR' };
   }
   if (result.ok) {
-    await db('payouts').where({ id: row.id }).update({ status: 'sent', reference: result.reference, network, number, failure: null, sent_at: db.fn.now() });
-    provider.recordPayout(row.amount);
-    await tellPaid(p.user_id, payment, row.amount, network);
+    await db('payouts').where({ id: row.id, status: 'processing' }).update({ status: 'sent', reference: result.reference, failure: null, sent_at: db.fn.now() });
+    await payoutEvent(row.id, actor, 'sent', { reference: result.reference });
+    provider.recordPayout(payment.payout);
+    await tellPaid(p.user_id, payment, payment.payout, network);
   } else {
-    await db('payouts').where({ id: row.id }).update({ status: 'failed', failure: String(result.failure || 'ERROR').slice(0, 100) });
+    const failure = String(result.failure || 'ERROR').slice(0, 100);
+    await db('payouts').where({ id: row.id, status: 'processing' }).update({ status: 'failed', failure });
+    await payoutEvent(row.id, actor, 'failed', { failure });
   }
   return db('payouts').where({ id: row.id }).first();
 }
@@ -72,20 +87,35 @@ async function tellPaid(userId, payment, amount, network) {
 }
 
 // The admin paid the worker by hand (until Selcom payouts are connected): record it and send the same message.
-async function markPayoutSent(payoutId, reference) {
+async function markPayoutSent(payoutId, reference, actor = null) {
   const po = await db('payouts').where({ id: payoutId }).first();
   if (!po) throw new HttpError(404, 'NOT_FOUND', 'Payout not found');
   if (po.status === 'sent') throw new HttpError(409, 'ALREADY_SENT', 'This payout is already marked as sent');
+  if (po.status === 'processing' && Date.now() - new Date(po.claimed_at).getTime() < STUCK_MS) throw new HttpError(409, 'PROCESSING', 'The payout is being sent right now. Wait a few minutes.');
   const payment = await db('payments').where({ id: po.payment_id }).first();
   if (!payment || payment.status !== 'paid') throw new HttpError(409, 'BAD_STATE', 'The customer has not paid yet');
   if (await require('./complaints').holdsPayout(payment.request_id)) throw new HttpError(409, 'ON_HOLD', 'A complaint is open for this job. Answer it first.');
   const ref = typeof reference === 'string' ? reference.trim().slice(0, 80) : '';
   if (ref.length < 3) throw new HttpError(400, 'VALIDATION', 'Write the mobile money transaction ID');
   const p = await db('provider_profiles').where({ id: po.provider_id }).first('user_id', 'payout_network', 'payout_number');
-  const n = await db('payouts').where({ id: po.id }).whereNot('status', 'sent').update({ status: 'sent', reference: `MANUAL-${ref}`, network: po.network || p?.payout_network || null, number: po.number || p?.payout_number || null, failure: null, sent_at: db.fn.now() });
+  const n = await db('payouts').where({ id: po.id }).whereIn('status', ['pending', 'failed', 'processing'])
+    .update({ status: 'sent', reference: `MANUAL-${ref}`, network: po.network || p?.payout_network || null, number: po.number || p?.payout_number || null, failure: null, sent_at: db.fn.now() })
+    .catch((e) => { throw e.code === '23505' ? new HttpError(409, 'DUPLICATE_REFERENCE', 'This transaction ID is already used for another payout') : e; });
   if (!n) throw new HttpError(409, 'ALREADY_SENT', 'This payout is already marked as sent'); // two admins at once: only one sends the message
+  await payoutEvent(po.id, actor, 'manual_sent', { reference: `MANUAL-${ref}`, was: po.status });
   await tellPaid(p.user_id, payment, po.amount, po.network || p?.payout_network);
   return db('payouts').where({ id: po.id }).first();
+}
+
+// A payout stuck in "processing" (interrupted): after checking with the provider that NO money left, the admin puts it back.
+// If the money did leave, use markPayoutSent with the transaction ID instead. Never resets a payout that is still fresh.
+async function resetStuckPayout(payoutId, actor, note) {
+  const text = typeof note === 'string' ? note.trim().slice(0, 300) : '';
+  if (text.length < 5) throw new HttpError(400, 'VALIDATION', 'Write how you checked that no money was sent');
+  const n = await db('payouts').where({ id: payoutId, status: 'processing' }).where('claimed_at', '<', new Date(Date.now() - STUCK_MS)).update({ status: 'failed', failure: 'RESET_BY_ADMIN' });
+  if (!n) throw new HttpError(409, 'NOT_STUCK', 'This payout is not stuck');
+  await payoutEvent(payoutId, actor, 'reset', { note: text });
+  return db('payouts').where({ id: payoutId }).first();
 }
 
 // The customer pays the price the fundi entered
@@ -165,6 +195,11 @@ async function payRequest(user, requestId, { network, phone }) {
 async function settle(orderId, outcome) {
   const payment = await db('payments').where({ reference: orderId, status: 'pending' }).first();
   if (!payment) return null; // unknown, or already closed
+  if (outcome.state === 'paid' && Number.isFinite(outcome.amount) && outcome.amount !== payment.amount) {
+    // The provider says a different amount was collected: do not release the fundi's share until a person checks.
+    await alerts.record('AMOUNT_MISMATCH', orderId, { paymentId: payment.id, detail: { expected: payment.amount, provider: outcome.amount } });
+    return null;
+  }
   if (outcome.state === 'paid') {
     const n = await db('payments').where({ id: payment.id, status: 'pending' }).update({ status: 'paid', paid_at: db.fn.now(), failure: null });
     if (!n) return null;
@@ -187,18 +222,34 @@ async function settle(orderId, outcome) {
 // The provider told us something about this order (webhook). We never trust the message itself:
 // we ask the provider for the real status, then settle.
 async function onProviderNotice(orderId) {
-  const s = await provider.status({ orderId });
+  const log = (outcome) => db('webhook_events').insert({ provider: 'selcom', order_id: String(orderId).slice(0, 80), outcome }).catch(() => {});
+  let s;
+  try {
+    s = await provider.status({ orderId });
+  } catch (e) {
+    await log('error');
+    throw e;
+  }
+  await log(s.state);
   if (String(orderId).startsWith('NJV')) { // a worker's registration fee, not a job payment
     if (s.state !== 'pending') await require('./registrationFee').settle(orderId, s);
     return null;
   }
   if (s.state === 'pending') return null;
   const done = await settle(orderId, s);
-  if (!done && s.state === 'paid') {
-    const known = await db('payment_attempts').where({ reference: orderId }).first('id', 'payment_id', 'status');
-    if (known && known.status === 'failed') console.error(`[payments] MONEY RECEIVED for a payment we closed as failed (order ${orderId}, payment ${known.payment_id}). Check it by hand.`);
-  }
+  if (!done && s.state === 'paid') await lateOrDuplicate(orderId);
   return done;
+}
+
+// The provider says "paid" for an order we did not settle just now: either we already closed it as failed (the customer
+// approved after the timeout) or the request was already paid by another try (the customer was charged twice).
+// Either way money needs a person: record it once, never pay the fundi twice.
+async function lateOrDuplicate(orderId) {
+  const attempt = await db('payment_attempts').where({ reference: orderId }).first('payment_id', 'status');
+  if (!attempt) return;
+  const pay = await db('payments').where({ id: attempt.payment_id }).first('id', 'status', 'reference', 'amount');
+  if (!pay || pay.status === 'pending' || pay.reference === orderId) return; // still in the normal flow, or already settled by this order
+  await alerts.record(pay.status === 'paid' ? 'DUPLICATE_PAID' : 'LATE_SUCCESS', orderId, { paymentId: pay.id, detail: { payment_status: pay.status, amount: pay.amount } });
 }
 
 // Runs every few seconds on the server: asks the provider about waiting payments and closes the old ones.
@@ -220,6 +271,24 @@ async function reconcilePending() {
     } catch (e) {
       console.warn(`[payments] check of payment ${p.id} failed:`, e.message);
     }
+  }
+  await checkMoneyTrail();
+}
+
+// Safety net for the gaps between steps (audit F-11): a paid payment with no payout row (crash after "paid"), and a payout
+// stuck in "processing". The first is repaired by sending the payout (safe: sendPayout claims it); the second is only reported.
+async function checkMoneyTrail() {
+  try {
+    const orphan = await db('payments as y').leftJoin('payouts as o', 'o.payment_id', 'y.id')
+      .where('y.status', 'paid').whereNull('o.id').where('y.paid_at', '<', new Date(Date.now() - 60 * 1000)).limit(20).pluck('y.id');
+    for (const id of orphan) {
+      await alerts.record('PAID_WITHOUT_PAYOUT', `payment:${id}`, { paymentId: id });
+      await sendPayout(id);
+    }
+    const stuck = await db('payouts').where({ status: 'processing' }).where('claimed_at', '<', new Date(Date.now() - STUCK_MS)).select('id', 'payment_id');
+    for (const s of stuck) await alerts.record('PAYOUT_STUCK', `payout:${s.id}`, { payoutId: s.id, paymentId: s.payment_id });
+  } catch (e) {
+    console.warn('[payments] money trail check failed:', e.message);
   }
 }
 
@@ -275,4 +344,4 @@ async function fileComplaint(user, requestId, note) {
   for (const id of admins) await notify(id, 'payout_complaint', 'Payout complaint', `A fundi reported a problem with a payout (request ${requestId}).`);
 }
 
-module.exports = { confirmReceived, fileComplaint, payRequest, sendPayout, markPayoutSent, paymentView, settle, onProviderNotice, reconcilePending, PENDING_MS, split, validPrice, COMMISSION_PERCENT, NETWORKS, MIN_PRICE, MAX_PRICE };
+module.exports = { confirmReceived, fileComplaint, payRequest, sendPayout, markPayoutSent, resetStuckPayout, checkMoneyTrail, STUCK_MS, paymentView, settle, onProviderNotice, reconcilePending, PENDING_MS, split, validPrice, COMMISSION_PERCENT, NETWORKS, MIN_PRICE, MAX_PRICE };

@@ -32,7 +32,7 @@ async function status({ orderId }) {
   return { state: 'pending' }; // mock: settled by hand (tests)
 }
 
-async function payout({ amount, number, network }) {
+async function payout({ amount, number, network, idempotencyKey }) { // a real provider must be sent idempotencyKey
   if (MODE === 'selcom') throw new HttpError(501, 'NOT_BUILT', 'Selcom payouts are not connected yet');
   if (MODE !== 'mock') throw new HttpError(501, 'NOT_BUILT', 'Payouts are not connected yet');
   if (String(number).endsWith('0000')) return { ok: false, failure: 'DECLINED' };

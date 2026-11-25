@@ -118,8 +118,13 @@ router.put('/payout', async (req, res, next) => {
   try {
     const { network, number } = req.body || {};
     if (!NETWORKS.includes(network) || !/^\d{9}$/.test(String(number || ''))) return bad(res);
+    const before = await db('provider_profiles').where({ user_id: req.user.id }).first('payout_number');
     const n = await db('provider_profiles').where({ user_id: req.user.id }).update({ payout_network: network, payout_number: String(number) });
     if (!n) return bad(res, 'Save your details first');
+    // Telling the owner is the safety net if someone else got into the account (audit F-07)
+    if (before?.payout_number && before.payout_number !== String(number)) {
+      await require('../services/notify').notify(req.user.id, 'payout_number_changed', 'Payout number changed', `Your payout number now ends in ${String(number).slice(-3)}. If this was not you, change your password and contact NiJibu.`);
+    }
     // Money that was waiting for these details goes out now
     const me = await db('provider_profiles').where({ user_id: req.user.id }).first('id');
     const waiting = await db('payouts').where({ provider_id: me.id }).whereIn('status', ['pending', 'failed']).pluck('payment_id');

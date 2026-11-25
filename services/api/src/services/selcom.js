@@ -89,7 +89,9 @@ async function status({ orderId }) {
   usage.record({ service: 'selcom', operation: 'status', ms: Date.now() - t0 });
   const row = Array.isArray(j.data) ? j.data[0] : j.data;
   const s = String(row?.payment_status || '').toUpperCase();
-  if (s === 'COMPLETED') return { state: 'paid', transid: row.transid || null };
+  // The amount is checked against ours when Selcom sends it (field name to be confirmed against the Selcom sandbox)
+  const amount = Number(row?.amount);
+  if (s === 'COMPLETED') return { state: 'paid', transid: row.transid || null, ...(Number.isFinite(amount) && row.amount !== '' ? { amount } : {}) };
   if (!s || s === 'PENDING' || s === 'INPROGRESS') return { state: 'pending' };
   return { state: 'failed', failure: s.slice(0, 100) }; // CANCELLED, USERCANCELLED, REJECTED...
 }

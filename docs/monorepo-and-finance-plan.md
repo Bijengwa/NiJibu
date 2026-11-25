@@ -127,3 +127,21 @@ Done on a separate branch (worktree `../NiJibu-spike`, cut from `b93222d`); `fea
 **Spaceship record** (seeded by the migration): nijibu.app, Spaceship, USD 23.17 (2,317 cents), 2026-10-30, 24 months, renews 2028-10-30, Paid, invoice 9A-202610300658924; annualized USD 11.585/year. Payment method, payment reference and TZS equivalent are empty because they were not supplied; the renewal price is "not confirmed". Please confirm or supply them.
 
 **Tests:** API 76 of 76 (8 new finance tests). Admin lint clean, build passes. **Not verified:** the Finance page was not opened in a browser, and the migration was applied only to the empty test database, not to your dev database. `down` drops the finance tables and their data; take a backup before any rollback.
+
+## 11. M4 result (2026-11-25) — payout and webhook integrity
+
+Migration `20240128000000_payout_integrity.js`; changes in `services/payments.js`, `registrationFee.js`, `paymentAlerts.js`, `routes/admin.js`.
+
+- **F-03 concurrent payouts:** `sendPayout` claims the payout (`pending/failed → processing`, one atomic UPDATE) before calling the provider; only the claimer calls it, with a stable idempotency key `NJO<payment id>`. Eight parallel triggers produce one provider call (test; the same test fails on the old code). A payout left in `processing` is never retried automatically: after 15 minutes it raises a `PAYOUT_STUCK` alert, and a superadmin either marks it sent with the real transaction ID or resets it after checking no money left.
+- **F-11:** a paid payment with no payout row (crash between steps) is repaired by the 20-second reconcile job and reported.
+- **F-04 registration fee:** the database now allows one paid and one pending fee per worker phone; simultaneous taps charge once (test). The migration refuses to run if existing rows already break this, so you can review them first (a duplicate paid fee may need a refund).
+- **F-05/F-22 webhooks:** replays are harmless (only a pending payment changes). A "paid" notice for an order we closed as failed becomes a `LATE_SUCCESS` alert, for a request already paid a `DUPLICATE_PAID` alert, each recorded once. If the provider reports an amount that differs from ours, the payment stays pending and the fundi is not paid (`AMOUNT_MISMATCH`). Every notice is logged in `webhook_events`.
+- **F-06/F-08 authorization and audit:** retry, mark-sent, reset and the alert endpoints are superadmin only (care, customers and anonymous callers get 403/401, tested). Each payout action writes `payout_events` with the acting admin. A manual transaction ID can be used for only one sent payout.
+- **F-07 (partial):** changing the payout number now notifies the worker. A password/OTP step-up before the change needs an app change and was not made, to keep the API contract.
+- Audit tables carry plain ids without foreign keys on purpose so history survives any row deletion.
+
+**Not done / unverified**
+- Selcom payouts are still `NOT_BUILT`; the idempotency key is passed to `provider.payout` but a real provider call must be written and tested in the Selcom sandbox. The `amount` field name in Selcom's order-status answer is assumed and also needs sandbox confirmation (if it is absent the check is skipped).
+- Late-success polling of old attempts is not added; such payments are caught only when Selcom notifies us.
+- No admin screen for payment alerts yet (API only). Socket.IO limits (F-13), webhook source verification beyond the secret URL, JWT/admin session hardening (F-12) and rate-limit store (F-09) remain for a follow-up.
+- API tests 83 of 83 pass on the test database; not run against real data.

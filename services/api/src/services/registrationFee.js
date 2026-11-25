@@ -5,6 +5,7 @@
 const db = require('../db');
 const { HttpError } = require('../lib/httpError');
 const provider = require('./paymentProvider');
+const alerts = require('./paymentAlerts');
 
 const PENDING_MS = 10 * 60 * 1000; // a prompt the worker never approved is closed after 10 minutes
 const MOCK_PENDING_MS = 8000;
@@ -71,8 +72,21 @@ async function pay(user, { pay_phone } = {}) {
   const waiting = await db('registration_fees').where({ phone: m, pay_phone: payer, status: 'pending' }).where('created_at', '>', new Date(Date.now() - PENDING_MS)).orderBy('id', 'desc').first();
   if (waiting) return view(waiting);
 
+  // A prompt nobody approved is closed first, so it cannot block a new try (the database allows one pending fee per worker)
+  await db('registration_fees').where({ phone: m, status: 'pending' }).where('created_at', '<=', new Date(Date.now() - PENDING_MS)).update({ status: 'failed', failure: 'TIMEOUT' });
+
   const network = networkOf(payer);
-  const [fee] = await db('registration_fees').insert({ phone: m, pay_phone: payer, amount: amount(), network }).returning('*');
+  let fee;
+  try {
+    [fee] = await db('registration_fees').insert({ phone: m, pay_phone: payer, amount: amount(), network }).returning('*');
+  } catch (e) {
+    if (e.code !== '23505') throw e;
+    // Two taps at once, or a second device: the database lets only one paid and one pending fee exist per worker (audit F-04)
+    const cur = await db('registration_fees').where({ phone: m }).whereIn('status', ['paid', 'pending']).orderBy('id', 'desc').first();
+    if (cur?.status === 'paid') { await activate(user.id); return view(cur); }
+    if (cur && cur.pay_phone === payer) return view(cur);
+    throw new HttpError(409, 'FEE_BUSY', 'A payment prompt is already waiting on another number. Approve it, or try again in 10 minutes.');
+  }
   const orderId = `${PREFIX}${fee.id}`;
   let result;
   try {
@@ -101,7 +115,14 @@ async function pay(user, { pay_phone } = {}) {
 // Close a fee that was waiting for the worker. Safe to call twice.
 async function settle(orderId, outcome) {
   const fee = await db('registration_fees').where({ reference: orderId, status: 'pending' }).first();
-  if (!fee) return null;
+  if (!fee) {
+    // Paid at the provider after we had already closed this fee as failed (the worker approved too late): a person must look
+    if (outcome.state === 'paid') {
+      const closed = await db('registration_fees').where({ reference: orderId, status: 'failed' }).first('id', 'amount');
+      if (closed) await alerts.record('LATE_SUCCESS', orderId, { detail: { registration_fee_id: closed.id, amount: closed.amount } });
+    }
+    return null;
+  }
   const patch = outcome.state === 'paid' ? { status: 'paid', paid_at: db.fn.now(), failure: null }
     : outcome.state === 'failed' ? { status: 'failed', failure: String(outcome.failure || 'DECLINED').slice(0, 100) } : null;
   if (!patch) return null;

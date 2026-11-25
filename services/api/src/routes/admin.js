@@ -81,7 +81,7 @@ router.post('/payouts/:id/retry', async (req, res, next) => {
   try {
     const po = await db('payouts').where({ id: Number(req.params.id) }).first();
     if (!po) return res.status(404).json({ error: 'Not found', code: 'NOT_FOUND' });
-    const out = await require('../services/payments').sendPayout(po.payment_id);
+    const out = await require('../services/payments').sendPayout(po.payment_id, req.user.id);
     res.json({ payout: out });
   } catch (err) {
     next(err);
@@ -91,8 +91,34 @@ router.post('/payouts/:id/retry', async (req, res, next) => {
 // The admin paid the worker by hand (Selcom payouts are not connected yet): record it and send the "we paid you" SMS
 router.post('/payouts/:id/mark-sent', async (req, res, next) => {
   try {
-    const out = await require('../services/payments').markPayoutSent(Number(req.params.id), req.body?.reference);
+    const out = await require('../services/payments').markPayoutSent(Number(req.params.id), req.body?.reference, req.user.id);
     res.json({ payout: out });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// A payout interrupted half-way ("processing" for 15+ minutes): put it back only after checking no money left
+router.post('/payouts/:id/reset', async (req, res, next) => {
+  try {
+    res.json({ payout: await require('../services/payments').resetStuckPayout(Number(req.params.id), req.user.id, req.body?.note) });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Money-path problems that need a person (late or duplicate payments, amount mismatch, stuck payouts)
+router.get('/payment-alerts', async (req, res, next) => {
+  try {
+    res.json({ items: await require('../services/paymentAlerts').list({ open: req.query.all !== '1' }) });
+  } catch (err) {
+    next(err);
+  }
+});
+router.post('/payment-alerts/:id/resolve', async (req, res, next) => {
+  try {
+    await require('../services/paymentAlerts').resolve(req.user.id, Number(req.params.id), req.body?.note);
+    res.json({ ok: true });
   } catch (err) {
     next(err);
   }

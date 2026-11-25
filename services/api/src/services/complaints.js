@@ -136,14 +136,14 @@ async function answer(adminId, id, { status, reply, resend }) {
         // Re-attempt only a payout that has NOT already gone out. Flipping a 'sent' row back to 'failed'
         // (what this did before) defeats sendPayout's idempotency guard and pays the fundi a second time.
         // A payout genuinely sent but not received is an investigation, not an automatic re-pay.
-        if (po && po.status !== 'sent') await payments.sendPayout(po.payment_id);
+        if (po && po.status !== 'sent') await payments.sendPayout(po.payment_id, adminId);
       }
       await db('payouts').where({ id: c.payout_id }).update({ complaint_status: 'resolved', complaint_note: text, resolved_at: db.fn.now(), received_at: null });
     }
     // A customer complaint was holding the worker's money: let it go now
     if (c.from_role === 'customer' && !(await holdsPayout(c.request_id))) {
       const pay = await db('payments').where({ request_id: c.request_id, status: 'paid' }).first('id');
-      if (pay) await payments.sendPayout(pay.id);
+      if (pay) await payments.sendPayout(pay.id, adminId);
     }
   }
 
