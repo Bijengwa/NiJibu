@@ -3,3 +3,6 @@ node_modules/
 .expo/
 *.log
 mobile/.git-backup/
+apps/customer/.git-backup/
+.claude/worktrees/
+*.bak-ports
